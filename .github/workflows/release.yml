@@ -1,0 +1,80 @@
+name: Release APK
+
+# Builds the signed release APK and publishes it on the GitHub Releases page.
+# Runs on a self-hosted Windows runner: the launcher needs the locally built native
+# libraries (android/app/src/main/jniLibs is gitignored), which come from the game
+# pipeline and are not in the repository.
+#
+# Runner:  labels [self-hosted, windows, bioshock]; JDK 17+, Android SDK 34, NDK 30.
+# Repo variable BIOSHOCK_JNILIBS_DIR (optional): directory containing arm64-v8a/*.so to
+#          copy into android/app/src/main/jniLibs before building.
+# Repo secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "native/**"
+      - "renderer/**"
+      - "config/**"
+      - "patches/**"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: [self-hosted, windows, bioshock]
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: build-${{ github.run_number }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy native libraries
+        if: ${{ vars.BIOSHOCK_JNILIBS_DIR != '' }}
+        run: |
+          $dst = "android/app/src/main/jniLibs"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item -Recurse -Force "${{ vars.BIOSHOCK_JNILIBS_DIR }}/*" $dst
+
+      - name: Decode signing keystore
+        run: |
+          $ks = Join-Path $env:RUNNER_TEMP "release.jks"
+          [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String("${{ secrets.ANDROID_KEYSTORE_BASE64 }}"))
+          "ANDROID_KEYSTORE=$ks" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Build signed release APK
+        working-directory: android
+        run: |
+          .\gradlew.bat assembleRelease --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:RUNNER_TEMP "out"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item app/build/outputs/apk/release/app-release.apk (Join-Path $out "BioShock1-$env:TAG.apk")
+
+      - name: Publish GitHub release
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "out"
+          Push-Location $out
+          Get-FileHash *.apk -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt
+          $notes = "Signed release build of $($env:GITHUB_SHA.Substring(0,7)). Requires your own game dump; no game data is included."
+          gh release create $env:TAG *.apk SHA256SUMS.txt --target $env:GITHUB_SHA --title $env:TAG --notes $notes --latest
+          Pop-Location
+
+      - name: Cleanup keystore
+        if: always()
+        run: Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "release.jks")
