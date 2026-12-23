@@ -3,4 +3,5 @@
     <string name="app_name">BioShock 1 (Recomp)</string>
     <string name="import_iso">Import ISO</string>
     <string name="start_game">Start Game</string>
+    <string name="storage">Storage</string>
 </resources>

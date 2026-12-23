@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var launcherPanel: View
     private lateinit var status: TextView
     private lateinit var importButton: Button
+    private lateinit var storageButton: Button
     private lateinit var startButton: Button
     private lateinit var driverButton: Button
     private lateinit var scaleButton: Button
@@ -103,7 +104,48 @@ class MainActivity : Activity() {
         }
     }
 
-    private val gameDir: File by lazy { File(filesDir, "game").apply { mkdirs() } }
+    /** App folders (Android/data/<pkg>/files) on every mounted volume: internal storage first, then the SD card. */
+    private fun volumes(): List<File> = getExternalFilesDirs(null).filterNotNull().filter {
+        android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED
+    }
+
+    /**
+     * Where the game files live. The player's choice wins; otherwise a game imported by an earlier
+     * version (private storage) keeps working, and a new install goes to the app folder on internal storage.
+     */
+    private val gameDir: File
+        get() {
+            val saved = prefs.getString("storage_volume", null)
+            val volume = volumes().firstOrNull { it.absolutePath == saved }
+            val legacy = File(filesDir, "game")
+            val dir = when {
+                volume != null -> File(volume, "game")
+                saved == null && File(legacy, "default.xex").exists() -> legacy
+                else -> File(volumes().firstOrNull() ?: filesDir, "game")
+            }
+            return dir.apply { mkdirs() }
+        }
+
+    private fun storageName(dir: File): String {
+        val all = volumes()
+        return if (all.isNotEmpty() && dir.absolutePath.startsWith(all[0].absolutePath)) "internal storage"
+        else if (all.any { dir.absolutePath.startsWith(it.absolutePath) }) "SD card" else "private storage"
+    }
+
+    private fun chooseStorage() {
+        val all = volumes()
+        val labels = all.mapIndexed { i, dir ->
+            (if (i == 0) "Internal storage" else "SD card") + String.format(" (%.1f GB free)", dir.usableSpace / 1e9)
+        }.toTypedArray()
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Game storage")
+            .setMessage("Where the game files are installed (Android/data/$packageName/files). " +
+                "Import the ISO again after changing it.")
+            .setItems(labels) { _, i ->
+                prefs.edit().putString("storage_volume", all[i].absolutePath).apply()
+                updateStatus()
+            }.show()
+    }
 
     fun messageboxShowMessageBox(
         flags: Int, title: String?, message: String?,
@@ -124,6 +166,7 @@ class MainActivity : Activity() {
         launcherPanel = findViewById(R.id.launcherPanel)
         status = findViewById(R.id.status)
         importButton = findViewById(R.id.importButton)
+        storageButton = findViewById(R.id.storageButton)
         startButton = findViewById(R.id.startButton)
         driverButton = findViewById(R.id.driverButton)
         scaleButton = findViewById(R.id.scaleButton)
@@ -179,6 +222,7 @@ class MainActivity : Activity() {
         }
 
         importButton.setOnClickListener { openDocument() }
+        storageButton.setOnClickListener { chooseStorage() }
         startButton.setOnClickListener { startGame() }
         exportLogsButton.setOnClickListener { exportLogs() }
         updateSettingButtons()
@@ -318,6 +362,7 @@ class MainActivity : Activity() {
         val hleCount = NativeBridge.nativeHleImportCount()
         status.text = buildString {
             appendLine("BioShock 1 - Native Static ReComp (Android -O2)")
+            appendLine("Game files: ${storageName(gameDir)} (${gameDir.absolutePath})")
             appendLine("Engine: ${if (hleCount > 0) "loaded" else "MISSING"} | XEX: ${if (xex.exists()) "${xex.length()} bytes" else "not imported"}")
             appendLine("Custom GLES 3.2 renderer supports live 360p-1440p internal resolution.")
         }
